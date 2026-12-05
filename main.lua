@@ -22,6 +22,7 @@ local debounce = require("hardcover/lib/debounce")
 local Hardcover = require("hardcover/lib/hardcover")
 local HardcoverSettings = require("hardcover/lib/hardcover_settings")
 local PageMapper = require("hardcover/lib/page_mapper")
+local PendingProgress = require("hardcover/lib/pending_progress")
 local Scheduler = require("hardcover/lib/scheduler")
 local throttle = require("hardcover/lib/throttle")
 local User = require("hardcover/lib/user")
@@ -119,6 +120,9 @@ function HardcoverApp:init()
     ui = self.ui,
   }
   self.wifi = AutoWifi:new {
+    settings = self.settings
+  }
+  self.pending_progress = PendingProgress:new {
     settings = self.settings
   }
   self.dialog_manager = DialogManager:new {
@@ -287,11 +291,20 @@ function HardcoverApp:_handlePageUpdate(filename, mapped_page, immediate, callba
     return
   end
 
+  if not NetworkManager:isWifiOn() and not self.wifi:canRestore() then
+    self.pending_progress:save(filename, mapped_page)
+    return
+  end
+
   local immediate_update = function()
     self.wifi:withWifi(function()
       local result = Api:updatePage(current_read.id, current_read.edition_id, mapped_page, current_read.started_at)
       if result then
         self.state.book_status = result
+        self.pending_progress:clear(filename)
+        self.pending_progress:send(filename)
+      else
+        self.pending_progress:save(filename, mapped_page)
       end
       if callback then
         callback(result)
@@ -335,8 +348,8 @@ function HardcoverApp:pageUpdateEvent(page)
   if self.settings:trackByTime() then
     local mapped_page = self.page_mapper:getMappedPage(page, document_pages, remote_pages)
 
-    self:_throttledHandlePageUpdate(self.ui.document.file, mapped_page)
     self.page_update_pending = true
+    self:_throttledHandlePageUpdate(self.ui.document.file, mapped_page)
   elseif self.settings:trackByProgress() and self.state.last_page then
     local percent_interval = self.settings:trackPercentageInterval()
 
@@ -381,6 +394,17 @@ function HardcoverApp:onReaderReady()
   if self.ui.document and (self.settings:syncEnabled() or (not self.settings:bookLinked() and self.settings:autolinkEnabled())) then
     UIManager:scheduleIn(2, self.startReadCache, self)
   end
+
+  self:sendPendingProgress()
+end
+
+function HardcoverApp:sendPendingProgress()
+  if NetworkManager:isConnected() then
+    local filename = self.ui.document and self.ui.document.file
+    Trapper:wrap(function()
+      self.pending_progress:send(filename)
+    end)
+  end
 end
 
 function HardcoverApp:cancelPendingUpdates()
@@ -398,6 +422,7 @@ end
 function HardcoverApp:onDocumentClose()
   UIManager:unschedule(self.startCacheRead)
 
+  local update_pending = self.page_update_pending
   self:cancelPendingUpdates()
   self.state.read_cache_started = false
 
@@ -405,8 +430,10 @@ function HardcoverApp:onDocumentClose()
     return
   end
 
-  if self.page_update_pending then
+  if update_pending then
     self:updatePageNow()
+  elseif not self.state.book_status.id and self:syncFileUpdates(self.ui.document.file) then
+    self.pending_progress:save(self.ui.document.file, self:currentMappedPage())
   end
 
   self.process_page_turns = false
@@ -416,6 +443,9 @@ function HardcoverApp:onDocumentClose()
 end
 
 function HardcoverApp:onSuspend()
+  if self.page_update_pending then
+    self.pending_progress:save(self.ui.document.file, self:currentMappedPage())
+  end
   self:cancelPendingUpdates()
 
   Scheduler:clear()
@@ -428,13 +458,16 @@ function HardcoverApp:onResume()
   end
 end
 
-function HardcoverApp:updatePageNow(callback)
-  local mapped_page = self.page_mapper:getMappedPage(
+function HardcoverApp:currentMappedPage()
+  return self.page_mapper:getMappedPage(
     self.state.page,
     self.ui.document:getPageCount(),
     self.settings:pages()
   )
-  self:_handlePageUpdate(self.ui.document.file, mapped_page, true, callback)
+end
+
+function HardcoverApp:updatePageNow(callback)
+  self:_handlePageUpdate(self.ui.document.file, self:currentMappedPage(), true, callback)
 end
 
 function HardcoverApp:onNetworkDisconnecting()
@@ -443,12 +476,13 @@ function HardcoverApp:onNetworkDisconnecting()
     return
   end
 
+  local update_pending = self.page_update_pending
   self:cancelPendingUpdates()
 
   Scheduler:clear()
   self.state.read_cache_started = false
 
-  if self.page_update_pending and self.ui.document and self.state.book_status.id and self.settings:syncEnabled() and self.settings:trackByTime() then
+  if update_pending and self.ui.document and self.state.book_status.id and self.settings:syncEnabled() and self.settings:trackByTime() then
     self:updatePageNow()
   end
   self.page_update_pending = false
@@ -460,6 +494,8 @@ function HardcoverApp:onNetworkConnected()
 
     self:startReadCache()
   end
+
+  self:sendPendingProgress()
 end
 
 function HardcoverApp:onEndOfBook()
@@ -585,6 +621,9 @@ function HardcoverApp:startReadCache()
         --logger.warn("HARDCOVER", book_settings)
         if book_settings.book_id then
           if self.state.book_status.id then
+            return success()
+          elseif not NetworkManager:isWifiOn() and not self.wifi:canRestore() then
+            self.state.read_cache_started = false
             return success()
           else
             self.wifi:withWifi(function()
