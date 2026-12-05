@@ -14,16 +14,20 @@ function AutoWifi:new(o)
   return setmetatable(o, self)
 end
 
+function AutoWifi:canRestore()
+  return self.settings:readSetting(SETTING.ENABLE_WIFI)
+      and not NetworkMgr.pending_connection
+      and Device:hasWifiRestore()
+      and G_reader_settings:nilOrFalse("airplanemode")
+end
+
 function AutoWifi:withWifi(callback)
   if NetworkMgr:isWifiOn() then
     callback(false)
     return
   end
 
-  if self.settings:readSetting(SETTING.ENABLE_WIFI)
-      and not NetworkMgr.pending_connection
-      and Device:hasWifiRestore()
-      and G_reader_settings:nilOrFalse("airplanemode") then
+  if self:canRestore() then
     --logger.warn("HARDCOVER enabling wifi")
 
     local original_on = NetworkMgr.wifi_was_on
