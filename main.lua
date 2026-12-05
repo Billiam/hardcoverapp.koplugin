@@ -111,7 +111,11 @@ function HardcoverApp:init()
     end
   end
 
+  self.pending_progress = PendingProgress:new {
+    settings = self.settings
+  }
   self.cache = Cache:new {
+    pending_progress = self.pending_progress,
     settings = self.settings,
     state = self.state
   }
@@ -120,9 +124,6 @@ function HardcoverApp:init()
     ui = self.ui,
   }
   self.wifi = AutoWifi:new {
-    settings = self.settings
-  }
-  self.pending_progress = PendingProgress:new {
     settings = self.settings
   }
   self.dialog_manager = DialogManager:new {
@@ -281,30 +282,27 @@ function HardcoverApp:_handlePageUpdate(filename, mapped_page, immediate, callba
     return
   end
 
-  if self.state.book_status.status_id ~= HARDCOVER.STATUS.READING then
+  local user_book = self:currentUserBook()
+  if self.state.book_status.status_id ~= HARDCOVER.STATUS.READING
+      and not self.pending_progress:canStartReading(user_book) then
     return
   end
 
-  local reads = self.state.book_status.user_book_reads
-  local current_read = reads and reads[#reads]
-  if not current_read then
-    return
-  end
-
-  if not NetworkManager:isWifiOn() and not self.wifi:canRestore() then
-    self.pending_progress:save(filename, mapped_page)
+  if self:isOffline() then
+    self.pending_progress:save(filename, { page = mapped_page })
     return
   end
 
   local immediate_update = function()
     self.wifi:withWifi(function()
-      local result = Api:updatePage(current_read.id, current_read.edition_id, mapped_page, current_read.started_at)
+      local book = self.settings:readBookSettings(filename)
+      local result = self.pending_progress:updateProgress(book, user_book, mapped_page)
       if result then
         self.state.book_status = result
-        self.pending_progress:clear(filename)
+        self.pending_progress:clear(filename, { "page" })
         self.pending_progress:send(filename)
       else
-        self.pending_progress:save(filename, mapped_page)
+        self.pending_progress:save(filename, { page = mapped_page })
       end
       if callback then
         callback(result)
@@ -323,6 +321,18 @@ function HardcoverApp:_handlePageUpdate(filename, mapped_page, immediate, callba
   end
 end
 
+function HardcoverApp:isOffline()
+  return not NetworkManager:isWifiOn() and not self.wifi:canRestore()
+end
+
+-- nil when the book is known not to be on the user's shelf
+function HardcoverApp:currentUserBook()
+  if not self.state.book_status.id and self.state.on_shelf == false then
+    return nil
+  end
+  return self.state.book_status
+end
+
 function HardcoverApp:initializePageUpdate()
   local track_frequency = math.max(math.min(self.settings:trackFrequency(), 120), 1) * 60
 
@@ -338,7 +348,8 @@ function HardcoverApp:pageUpdateEvent(page)
   self.state.last_page = self.state.page
   self.state.page = page
 
-  if not (self.state.book_status.id and self.settings:syncEnabled()) then
+  local can_start = self.state.on_shelf == false and self.pending_progress:canStartReading(nil)
+  if not ((self.state.book_status.id or can_start) and self.settings:syncEnabled()) then
     return
   end
   --logger.warn("HARDCOVER page update event pending")
@@ -433,7 +444,7 @@ function HardcoverApp:onDocumentClose()
   if update_pending then
     self:updatePageNow()
   elseif not self.state.book_status.id and self:syncFileUpdates(self.ui.document.file) then
-    self.pending_progress:save(self.ui.document.file, self:currentMappedPage())
+    self.pending_progress:save(self.ui.document.file, { page = self:currentMappedPage() })
   end
 
   self.process_page_turns = false
@@ -444,7 +455,7 @@ end
 
 function HardcoverApp:onSuspend()
   if self.page_update_pending then
-    self.pending_progress:save(self.ui.document.file, self:currentMappedPage())
+    self.pending_progress:save(self.ui.document.file, { page = self:currentMappedPage() })
   end
   self:cancelPendingUpdates()
 
@@ -530,6 +541,20 @@ function HardcoverApp:onEndOfBook()
     local user_book = Api:findUserBook(book_id, user_id) or {}
     self.cache:updateBookStatus(file_path, HARDCOVER.STATUS.FINISHED, user_book.privacy_setting_id)
   end
+  local with_wifi = function(callback)
+    self.wifi:withWifi(callback)
+  end
+  local saved_text = _("Hardcover status saved")
+
+  if self:isOffline() then
+    saved_text = _("Hardcover status will be sent when online")
+    marker = function()
+      self.pending_progress:save(file_path, { status = HARDCOVER.STATUS.FINISHED })
+    end
+    with_wifi = function(callback)
+      callback()
+    end
+  end
 
   if mark_read == 'later' then
     UIManager:scheduleIn(30, function()
@@ -541,16 +566,16 @@ function HardcoverApp:onEndOfBook()
         end
       end
       if status == "complete" then
-        self.wifi:withWifi(function()
+        with_wifi(function()
           marker()
         end)
       end
     end)
   else
-    self.wifi:withWifi(function()
+    with_wifi(function()
       marker()
       UIManager:show(InfoMessage:new {
-        text = _("Hardcover status saved"),
+        text = saved_text,
         timeout = 2
       })
     end)
@@ -573,7 +598,9 @@ function HardcoverApp:onDocSettingsItemsChanged(file, doc_settings)
     status = HARDCOVER.STATUS.READING
   end
 
-  if status then
+  if status and self:isOffline() then
+    self.pending_progress:save(file, { status = status })
+  elseif status then
     local book_id = self.settings:readBookSetting(file, "book_id")
     local user_book = Api:findUserBook(book_id, User:getId()) or {}
     self.wifi:withWifi(function()
@@ -622,7 +649,7 @@ function HardcoverApp:startReadCache()
         if book_settings.book_id then
           if self.state.book_status.id then
             return success()
-          elseif not NetworkManager:isWifiOn() and not self.wifi:canRestore() then
+          elseif self:isOffline() then
             self.state.read_cache_started = false
             return success()
           else

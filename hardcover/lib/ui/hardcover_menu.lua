@@ -650,6 +650,16 @@ function HardcoverMenu:getSettingsSubMenuItems()
       end,
     },
     {
+      text = "Mark as currently reading when tracking progress",
+      checked_func = function()
+        return self.settings:readSetting(SETTING.AUTO_READING) == true
+      end,
+      callback = function()
+        local setting = self.settings:readSetting(SETTING.AUTO_READING) == true
+        self.settings:updateSetting(SETTING.AUTO_READING, not setting)
+      end,
+    },
+    {
       text = "Enable wifi on demand",
       checked_func = function()
         return self.settings:readSetting(SETTING.ENABLE_WIFI) == true
