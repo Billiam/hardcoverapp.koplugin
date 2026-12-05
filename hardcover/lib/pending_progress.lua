@@ -29,7 +29,6 @@ function PendingProgress:save(filename, changes)
   self.settings:updateBookSetting(filename, { pending_progress = pending })
 end
 
--- keys: which of "page" and "status" to clear, all by default
 function PendingProgress:clear(filename, keys)
   local pending = self.settings:readBookSetting(filename, "pending_progress")
   if not pending then
@@ -112,23 +111,20 @@ function PendingProgress:sendBook(book, pending, user_id)
   return true
 end
 
--- open_filename: only its status is sent, its page is left to the regular page updates
-function PendingProgress:send(open_filename)
+function PendingProgress:send(skip_filename)
   local user_id
 
   for filename, book in pairs(self.settings:readSetting("books") or {}) do
     local pending = book.pending_progress
-    local status_only = filename == open_filename
 
-    if pending and (pending.status or not status_only) then
+    if pending and filename ~= skip_filename then
       if pending.book_id ~= book.book_id or pending.edition_id ~= book.edition_id
           or not self.settings:fileSyncEnabled(filename) then
         self:clear(filename)
       else
         user_id = user_id or User:getId()
-        local keys = status_only and { "status" } or nil
-        if self:sendBook(book, status_only and { status = pending.status } or pending, user_id) then
-          self:clear(filename, keys)
+        if self:sendBook(book, pending, user_id) then
+          self:clear(filename)
         end
       end
     end
