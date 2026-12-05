@@ -19,6 +19,8 @@ end
 function Cache:cacheUserBook()
   local status, errors = Api:findUserBook(self.settings:getLinkedBookId(), User:getId())
   self.state.book_status = status or {}
+  -- nil: not on the shelf, {}: request failed
+  self.state.on_shelf = status ~= nil
 
   return errors
 end

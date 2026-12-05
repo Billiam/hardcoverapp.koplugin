@@ -76,6 +76,7 @@ page and status updates will automatically be sent to Hardcover for some reading
 * Your current read will be updated when paging through the document, no more than once per minute. This frequency
   [can be configured](#track-progress-frequency).
 * When marking a book as finished from the file browser, the book will be marked as finished in Hardcover
+* When offline, page and finished status updates are kept and sent the next time KOReader connects
 * When reaching the end of the document, if the KOReader settings automatically mark the document as finished, the
   book will be marked as finished in Hardcover. If the KOReader setting instead opens a popup, the book status will be
   checked
@@ -138,6 +139,14 @@ option enabled automatically. You can still turn off `Track progress` on a per-d
 enabled.
 
 Books still must be linked (manually or automatically) to send updates to Hardcover.
+
+### Mark as currently reading when tracking progress
+
+When enabled, a tracked book which is not on your Hardcover shelf, or is marked as want to read, is marked as currently
+reading on its first progress update. Books marked as read or did not finish are not changed.
+
+This is off by default: with [automatic linking](#automatic-linking), a wrong match would be added to your currently
+reading list without going through the Hardcover menu.
 
 ### Enable wifi on demand
 
